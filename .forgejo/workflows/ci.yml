@@ -1,0 +1,62 @@
+# Forgejo Actions CI for synth — Rust audio synth workspace.
+
+name: ci
+on:
+  pull_request: {}
+  workflow_dispatch: {}
+  push:
+    branches:
+    - main
+    - master
+
+defaults:
+  run:
+    shell: sh
+
+jobs:
+  check:
+    runs-on: snowman
+    container:
+      image: rust:1.95-bookworm
+    steps:
+      - name: checkout
+        # Fleet checkout (CI-MIGRATION-RUNBOOK.md): job images may lack git/node.
+        uses: docker://alpine/git:2.54.1
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+        with:
+          entrypoint: /bin/sh
+          args: -ec "u=${FORGE_CLONE_BASE:-https://git.legionofweird.dev}; u=${u%%://*}://ci:$TOKEN@${u#*://}/$REPO.git; git init -q; git fetch -q --depth=1 $u $SHA || git fetch -q --depth=1 $u $REF; git checkout -qf FETCH_HEAD"
+      - name: check
+        run: |
+          apt-get update -qq && apt-get install -y --no-install-recommends libasound2-dev libwayland-dev libxkbcommon-dev libx11-dev libudev-dev pkg-config
+          rustup component add rustfmt clippy
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --no-run
+  nix-build:
+    runs-on: snowman
+    needs: [check]
+    container:
+      image: nixos/nix:2.24.9
+    steps:
+      - name: checkout
+        # Fleet checkout (CI-MIGRATION-RUNBOOK.md): job images may lack git/node.
+        uses: docker://alpine/git:2.54.1
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+        with:
+          entrypoint: /bin/sh
+          args: -ec "u=${FORGE_CLONE_BASE:-https://git.legionofweird.dev}; u=${u%%://*}://ci:$TOKEN@${u#*://}/$REPO.git; git init -q; git fetch -q --depth=1 $u $SHA || git fetch -q --depth=1 $u $REF; git checkout -qf FETCH_HEAD"
+      - name: nix-build
+        env:
+          NIX_CONFIG: experimental-features = nix-command flakes
+        run: |
+          nix flake check
+          nix build
