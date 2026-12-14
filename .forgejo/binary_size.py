@@ -7,7 +7,11 @@ import os
 import subprocess as sp
 import sys
 import tempfile
+from decimal import Decimal
 from pathlib import Path
+
+DEFAULT_PCT = 5
+DEFAULT_FLOOR = 64 * 1024
 
 
 def output(cwd, *args):
@@ -117,19 +121,32 @@ def compare(current, base):
     return rows
 
 
-def over_budget(rows, limit, floor):
-    return limit is not None and any(
-        r["status"] == "regression"
-        and r["delta_bytes"] > floor
-        and (r["delta_pct"] is None or r["delta_pct"] > limit)
-        for r in rows
-    )
+def apply_tolerance(rows, limit=None, floor=None):
+    # Retain the old zero-floor behavior when a percentage was explicitly set.
+    if floor is None:
+        floor = DEFAULT_FLOOR if limit is None else 0
+    if limit is None:
+        limit = DEFAULT_PCT
+    for row in rows:
+        delta = row["delta_bytes"]
+        allowance = None
+        verdict = row["status"]
+        if delta is not None:
+            allowance = max(floor, int(Decimal(str(limit)) * row["base_bytes"] / 100))
+            if 0 < abs(delta) <= allowance:
+                verdict = "within tolerance"
+        row.update(tolerance_bytes=allowance, verdict=verdict)
+    return {"limit_pct": limit, "noise_bytes": floor}
+
+
+def over_budget(rows):
+    return any(row["verdict"] == "regression" for row in rows)
 
 
 def report(data):
     lines = [
-        "| Artifact | Base bytes | Bytes | Δ bytes | Δ % | Result |",
-        "|---|---:|---:|---:|---:|---|",
+        "| Artifact | Base bytes | Bytes | Δ bytes | Δ % | Tolerance (bytes) | Result |",
+        "|---|---:|---:|---:|---:|---:|---|",
     ]
     for row in data["artifacts"]:
         cells = [
@@ -138,12 +155,18 @@ def report(data):
             row["bytes"],
             None if row["delta_bytes"] is None else f"{row['delta_bytes']:+d}",
             None if row["delta_pct"] is None else f"{row['delta_pct']:+.2f}%",
-            row["status"],
+            row["tolerance_bytes"],
+            row["verdict"],
         ]
         lines.append(
             "| " + " | ".join("—" if v is None else str(v) for v in cells) + " |"
         )
     table = "\n".join(lines)
+    policy = data["policy"]
+    print(
+        f"Size policy: {policy['limit_pct']}% and {policy['noise_bytes']} bytes "
+        f"({'report only' if policy['report_only'] else 'enforced'})"
+    )
     print(table)
     print("BINARY_SIZE_JSON=" + json.dumps(data, sort_keys=True))
     summary = os.getenv("GITHUB_STEP_SUMMARY")
@@ -170,10 +193,16 @@ def main(argv=None, record=None):
         "--max-growth-pct", type=float, default=os.getenv("SIZE_LIMIT_PCT") or None
     )
     cli.add_argument(
-        "--noise-bytes", type=int, default=os.getenv("SIZE_NOISE_BYTES") or 0
+        "--noise-bytes", type=int, default=os.getenv("SIZE_NOISE_BYTES") or None
+    )
+    cli.add_argument(
+        "--report-only",
+        action="store_true",
+        default=os.getenv("SIZE_REPORT_ONLY") == "1",
+        help="show tolerance verdicts without rejecting growth",
     )
     args = cli.parse_args(argv)
-    if args.noise_bytes < 0 or (
+    if (args.noise_bytes is not None and args.noise_bytes < 0) or (
         args.max_growth_pct is not None
         and (args.max_growth_pct < 0 or not math.isfinite(args.max_growth_pct))
     ):
@@ -235,7 +264,9 @@ def main(argv=None, record=None):
                 if args.base:
                     raise
     rows = compare(current, baseline)
+    policy = apply_tolerance(rows, args.max_growth_pct, args.noise_bytes)
     data = {
+        "policy": {**policy, "report_only": args.report_only},
         "revision": head,
         "target": str(Path(args.dir) / (args.go or "Cargo.toml")),
         "tracked_changes": bool(
@@ -255,13 +286,13 @@ def main(argv=None, record=None):
         args.save.write_text(json.dumps(data, indent=2) + "\n")
     if baseline is None:
         print("No usable baseline. Absolute sizes only.", file=sys.stderr)
-        return int(args.max_growth_pct is not None)
-    if over_budget(rows, args.max_growth_pct, args.noise_bytes):
+        return int(args.max_growth_pct is not None and not args.report_only)
+    if over_budget(rows):
         print(
-            f"Size budget exceeded: growth above {args.max_growth_pct}% and {args.noise_bytes} bytes.",
+            f"Size budget exceeded: growth above {policy['limit_pct']}% and {policy['noise_bytes']} bytes.",
             file=sys.stderr,
         )
-        return 1
+        return int(not args.report_only)
     return 0
 
 

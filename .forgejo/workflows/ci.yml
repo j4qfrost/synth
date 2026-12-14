@@ -39,8 +39,9 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace --no-run
       - name: Native release size
-        continue-on-error: ${{ vars.SIZE_LIMIT_PCT == '' }}
+        continue-on-error: ${{ vars.SIZE_REPORT_ONLY == '1' }}
         env:
+          SIZE_REPORT_ONLY: ${{ vars.SIZE_REPORT_ONLY }}
           SIZE_LIMIT_PCT: ${{ vars.SIZE_LIMIT_PCT }}
           SIZE_NOISE_BYTES: ${{ vars.SIZE_NOISE_BYTES }}
         run: |
