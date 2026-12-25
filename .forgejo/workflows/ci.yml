@@ -39,14 +39,15 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace --no-run
       - name: Native release size
-        continue-on-error: ${{ vars.SIZE_REPORT_ONLY == '1' }}
         env:
           SIZE_REPORT_ONLY: ${{ vars.SIZE_REPORT_ONLY }}
           SIZE_LIMIT_PCT: ${{ vars.SIZE_LIMIT_PCT }}
           SIZE_NOISE_BYTES: ${{ vars.SIZE_NOISE_BYTES }}
         run: |
           command -v python3 >/dev/null || (apt-get update -qq && apt-get install -y --no-install-recommends python3)
-          python3 .forgejo/binary_size.py --ci
+          # Report-only must not fail the job. Not via an expression in continue-on-error:
+          # Forgejo 15 silently drops a workflow with an expression there.
+          python3 .forgejo/binary_size.py --ci || [ "$SIZE_REPORT_ONLY" = 1 ]
   nix-build:
     runs-on: snowman
     needs: [check]
